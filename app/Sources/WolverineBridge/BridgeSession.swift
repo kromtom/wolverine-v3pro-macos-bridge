@@ -8,13 +8,13 @@ import XboxHID
 /// profile (or BUNDLE_ID); the fallback applies only to a binary run outside the bundle.
 let appBundleID = Bundle.main.bundleIdentifier ?? "WolverineBridge"
 
-/// Bridge settings. The CLI sets them from flags; the menu bar app uses the defaults.
+/// Bridge settings. The CLI sets them from flags; the menu bar app uses the defaults. `devices` is
+/// the controller list from Settings (UserDefaults), tried top to bottom.
 struct BridgeOptions: Sendable {
     var productID: UInt32 = 0x0B13
     var versionNumber: UInt64 = 0x0513
     var transport: HIDDeviceTransport = .bluetooth
-    var vid: Int32 = 0x1532
-    var pid: Int32 = 0x0A3F
+    var devices: [USBDeviceID] = DeviceList.load()
     var rumble = true
     var seconds: Double?
     var verbose = false
@@ -55,7 +55,7 @@ final class BridgeSession: Sendable {
         self.reports = reports
         self.sink = sink
         reader = GipReader(
-            vid: options.vid, pid: options.pid,
+            devices: options.devices,
             onLog: log,
             onReport: { sink.yield($0) },
             onExit: { sink.finish() }

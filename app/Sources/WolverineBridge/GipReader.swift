@@ -12,10 +12,12 @@ import XboxHID
 /// Lifecycle (Phase 4): the reader reopens the pad after a loss, restarts a session whose
 /// handshake failed or stalled (backoff 10, 20, 40, 60 s), restarts it when a Hello arrives after
 /// the handshake completed (pad reconnected to the receiver), and can release the USB device on
-/// request so giptool or another USB reader can claim it.
+/// request so giptool or another USB reader can claim it. Each open attempt tries the controller
+/// list (DeviceList) from top to bottom and uses the first ID that opens.
 final class GipReader: @unchecked Sendable {
     struct Stats: Equatable, Sendable {
         var connected = false    // USB handle open
+        var device: USBDeviceID? // list entry of the open controller; nil while not connected
         var released = false     // USB device released on request (setReleased)
         var handshake: String?   // gip_auth_state_name of the current session; nil before it starts
         var handshakeRetries = 0 // sessions restarted by the handshake supervisor
@@ -41,7 +43,7 @@ final class GipReader: @unchecked Sendable {
     /// Hello).
     static let handshakeTimeouts: [Duration] = [.seconds(10), .seconds(20), .seconds(40), .seconds(60)]
 
-    private let vid: Int32, pid: Int32
+    private let devices: Mutex<[USBDeviceID]>
     private let onLog: @Sendable (String) -> Void
     private let onReport: @Sendable (Data) -> Void
     private let onExit: @Sendable () -> Void
@@ -57,21 +59,25 @@ final class GipReader: @unchecked Sendable {
     private var openedAt = ContinuousClock.now
     private var stallStep = 0
     private var helloAtComplete: Int32? // n_hello when this session's handshake completed
+    private var current: USBDeviceID?   // last opened entry, for log lines
 
     init(
-        vid: Int32, pid: Int32,
+        devices: [USBDeviceID],
         onLog: @escaping @Sendable (String) -> Void,
         onReport: @escaping @Sendable (Data) -> Void,
         onExit: @escaping @Sendable () -> Void
     ) {
-        self.vid = vid
-        self.pid = pid
+        self.devices = Mutex(devices)
         self.onLog = onLog
         self.onReport = onReport
         self.onExit = onExit
     }
 
     var snapshot: Stats { stats.withLock { $0 } }
+
+    /// Replaces the controller list. An open controller stays open; the new order applies from
+    /// the next open attempt.
+    func setDevices(_ list: [USBDeviceID]) { devices.withLock { $0 = list } }
 
     func start() {
         let t = Thread { [self] in run() }
@@ -111,8 +117,6 @@ final class GipReader: @unchecked Sendable {
     private func run() {
         var cfg = gip_config_t()
         gip_config_default(&cfg)
-        cfg.vid = vid
-        cfg.pid = pid
         var cb = gip_callbacks_t()
         cb.user = Unmanaged.passUnretained(self).toOpaque()
         cb.on_state = { user, _, s, _, _ in
@@ -128,8 +132,8 @@ final class GipReader: @unchecked Sendable {
             onExit()
             return
         }
-        let id = String(format: "%04x:%04x", vid, pid)
         var lastOpenError = 0 // logs each distinct open failure once
+        var lastTried: [USBDeviceID] = []
         var released = false
 
         while !stopFlag.load(ordering: .relaxed) {
@@ -139,7 +143,7 @@ final class GipReader: @unchecked Sendable {
                     if gip_is_open(d) != 0 { gip_close(d) }
                     setConnected(false)
                     stats.withLock { $0.released = true; $0.handshake = nil }
-                    onLog("released \(id); giptool or another reader can claim it")
+                    onLog("released \(current?.id ?? "the controller"); giptool or another reader can claim it")
                 }
                 if pendingRumble.withLock({ p in defer { p = nil }; return p }) != nil {
                     stats.withLock { $0.rumbleDropped += 1 }
@@ -153,19 +157,32 @@ final class GipReader: @unchecked Sendable {
                 lastOpenError = 0
                 stallStep = 0
                 stats.withLock { $0.released = false }
-                onLog("resumed; claiming \(id)")
+                onLog("resumed; claiming the first controller in the list")
             }
 
             if gip_is_open(d) == 0 {
-                let r = Int(gip_open(d))
-                if r != GIP_OK {
-                    if r != lastOpenError {
-                        lastOpenError = r
+                let list = devices.withLock { $0 }
+                if list != lastTried {
+                    lastTried = list
+                    lastOpenError = 0 // log the state for the new list
+                }
+                var opened: USBDeviceID?
+                var failure = Int(GIP_ERR_NOT_FOUND)
+                for entry in list {
+                    gip_set_ids(d, Int32(entry.vendorID), Int32(entry.productID))
+                    let r = Int(gip_open(d))
+                    if r == GIP_OK { opened = entry; break }
+                    if r != GIP_ERR_NOT_FOUND { failure = r } // present but unusable: report that
+                }
+                guard let opened else {
+                    if failure != lastOpenError {
+                        lastOpenError = failure
                         // NO_IFACE and CLAIM failures were already logged by the core.
-                        if r == GIP_ERR_NOT_FOUND {
-                            onLog("waiting for \(id) (another reader such as giptool may hold it)")
+                        if failure == GIP_ERR_NOT_FOUND {
+                            onLog("waiting for \(list.map(\.id).joined(separator: ", ")) "
+                                  + "(another reader such as giptool may hold it)")
                         } else {
-                            onLog("open \(id) failed (\(r)); retrying every 0.5 s")
+                            onLog("open failed (\(failure)); retrying every 0.5 s")
                         }
                     }
                     usleep(Self.reopenMicroseconds)
@@ -174,7 +191,8 @@ final class GipReader: @unchecked Sendable {
                 lastOpenError = 0
                 openedAt = .now
                 helloAtComplete = nil
-                setConnected(true)
+                current = opened
+                setConnected(true, device: opened)
             }
 
             if Int(gip_poll(d, Self.pollMilliseconds)) == GIP_ERR_LOST {
@@ -257,9 +275,9 @@ final class GipReader: @unchecked Sendable {
         }
     }
 
-    private func setConnected(_ connected: Bool) {
+    private func setConnected(_ connected: Bool, device: USBDeviceID? = nil) {
         let was = stats.withLock { s in
-            defer { s.connected = connected }
+            defer { s.connected = connected; s.device = connected ? device : nil }
             return s.connected
         }
         if !connected {

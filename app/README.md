@@ -1,6 +1,6 @@
 # WolverineBridge app
 
-`WolverineBridge` reads the Razer Wolverine V3 Pro (`1532:0a3f`, wired or 2.4 GHz receiver) through `src/core` (`libgipcore.a`, `import CGipCore`). It publishes the controller as a virtual Xbox Wireless Controller through CoreHID's `HIDVirtualDevice`. Host rumble (output report 3) goes back to the pad as GIP 0x09 through `gip_rumble()`.
+`WolverineBridge` reads the Razer Wolverine V3 Pro (`1532:0a3f`, wired or 2.4 GHz receiver), or another GIP controller from the list in [Settings](#settings), through `src/core` (`libgipcore.a`, `import CGipCore`). It publishes the controller as a virtual Xbox Wireless Controller through CoreHID's `HIDVirtualDevice`. Host rumble (output report 3) goes back to the pad as GIP 0x09 through `gip_rumble()`.
 
 By default it starts as a menu bar app. `--cli` runs it in the terminal instead.
 
@@ -23,7 +23,7 @@ make install-bridge                                 # make bridge, then copy to 
 open ~/Applications/WolverineBridge.app             # installed copy; Start at Login works here
 open build/WolverineBridge.app                      # development copy; Start at Login stays disabled
 build/WolverineBridge.app/Contents/MacOS/WolverineBridge --cli    # terminal mode; Ctrl-C quits
-build/WolverineBridge.app/Contents/MacOS/WolverineBridge --help   # --identity, --version, --transport, --no-rumble, --seconds, --verbose
+build/WolverineBridge.app/Contents/MacOS/WolverineBridge --help   # --identity, --version, --transport, --usb-pid, --no-rumble, --seconds, --verbose
 ```
 
 Run the binary from inside the signed bundle, or the entitlement does not apply. The first launch right after signing once returned nil; a second launch worked. The cause is unknown.
@@ -45,12 +45,26 @@ An empty mapping means Chrome does not map this VID/PID. Try `--identity ones` (
 Without `--cli`, `WolverineBridge` is a menu bar app (`LSUIElement`, AppKit `NSStatusItem` menu whose items update in place, so an open menu stays live). It starts bridging at launch with the default options (`045E:0B13`, rumble on).
 
 - **Open Accessibility Settings…** and **Relaunch WolverineBridge**: shown only while the PostEvent permission is missing (status `Allow WolverineBridge in Accessibility settings`). Relaunch is the manual fallback if the bridge does not start by itself after the grant.
-- Status: waiting for the pad, connected with the handshake state, or released. Handshake state and retry count, pad updates and reports, rumble sent/dropped/failed.
+- Status: waiting for a controller, connected with the handshake state, or released. While connected, **Controller:** shows the list entry that opened. Handshake state and retry count, pad updates and reports, rumble sent/dropped/failed.
 - **Release USB Device**: closes the USB device so `giptool` or another reader can claim it. The virtual pad stays and sends neutral reports, so Chrome keeps its gamepad. Untick to claim the pad again. Every launch starts claimed.
 - **Rumble**: forwards host rumble when on (runtime `--no-rumble`).
 - **Start at Login**: `SMAppService.mainApp`, off until ticked. Enabled only when the app runs from `/Applications` or `~/Applications`, because `make bridge` deletes and rebuilds `build/WolverineBridge.app`.
+- **Settings…** (⌘,): the controller list. See [Settings](#settings).
 - **Show Log…**: a window with the last 20 status lines (newest first; repeats are counted, not repeated) and Copy Log. The same lines go to os_log, with the app's bundle ID as subsystem. The `auth: ...` lines from `gipauth.c` go to stderr only, so they are not shown.
 - **Quit**: stops the reader (neutral report, USB released) and quits after at most 3 s.
+
+## Settings
+
+**Settings…** opens a window with the ordered list of USB IDs (vendor ID, product ID, optional description) that the bridge tries to open. On each open attempt the reader tries the IDs from top to bottom and uses the first controller that opens. Drag entries to change the order.
+
+- The built-in entries have a lock: `1532:0a3f` (Razer Wolverine V3 Pro, Xbox mode, verified) and `1532:0a72` (Razer Wolverine V4 Pro, GIP mode, from one user report, untested). They can be moved but not edited or removed. If one is missing from the stored list, the app puts it back at the top.
+- **+** adds an entry: hex vendor ID (prefilled `1532`), hex product ID, and an optional description. Duplicate IDs are rejected.
+- **−** removes the selected user entries. **Edit** (pencil), double-click, or the context menu edits one.
+- Changes apply on the next open attempt. A connected controller stays connected; use **Release USB Device** twice to reconnect with the new order. Each change is logged as `controller list: ...`.
+- Only GIP controllers (USB interface `FF/47/D0`) work. Another device with a listed ID fails with `no GIP interface (FF/47/D0) with 2 interrupt endpoints`, and the reader goes on to the next ID.
+- The list is stored in the app's UserDefaults (key `controllerIDs`). The CLI uses the same list; `--usb-pid 0xNNNN` replaces it with that single Razer (`1532`) ID.
+
+Not verified with hardware: ordering between two connected controllers, and IDs other than `1532:0a3f` (including the built-in `1532:0a72`).
 
 View the os_log lines with:
 
@@ -73,7 +87,7 @@ Session supervision (`GipReader.swift`, reader thread):
 - Handshake `failed` (for example `auth: handshake failed: 0x05`): close and reopen at once.
 - Handshake not complete within the timeout after open: close and reopen. The timeout starts at 10 s and grows to 20, 40, then 60 s while no handshake completes. A completed handshake, a lost device, or Resume resets it to 10 s. With the receiver plugged in and the pad off, the receiver is therefore reopened at those intervals. The reopen is also what gives a pad switched on later its handshake, because the core acts only on the first Hello of a session.
 - Hello after the handshake completed (`gip_stats_t.n_hello` grew): close and reopen. This is meant for a pad that power-cycles while the receiver stays plugged in. Unverified: it is not known whether the receiver forwards that Hello.
-- Each close makes macOS re-enumerate the pad (~2 s); the reader logs `waiting for 1532:0a3f` until it is back.
+- Each close makes macOS re-enumerate the pad (~2 s); the reader logs `waiting for 1532:0a3f, ...` (every listed ID) until it is back.
 
 ## Report format
 

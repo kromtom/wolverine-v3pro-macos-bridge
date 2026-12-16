@@ -95,6 +95,8 @@ void gip_config_default(gip_config_t *cfg);
 gip_dev_t *gip_new(const gip_config_t *cfg, const gip_callbacks_t *cb);
 void gip_free(gip_dev_t *d);                 /* closes the device if open */
 int gip_open(gip_dev_t *d);                  /* GIP_OK or GIP_ERR_*; starts the host sequence */
+/* Sets the USB vendor/product ID the next gip_open looks for. Ignored while the device is open. */
+void gip_set_ids(gip_dev_t *d, int vid, int pid);
 int gip_is_open(const gip_dev_t *d);
 int gip_poll(gip_dev_t *d, int timeout_ms);  /* one read (blocks up to timeout_ms) plus timers */
 void gip_close(gip_dev_t *d);                /* release + close; macOS then re-enumerates the pad (~2 s) */

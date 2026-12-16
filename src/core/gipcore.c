@@ -403,6 +403,11 @@ int gip_open(gip_dev_t *d) {
     return GIP_OK;
 }
 
+void gip_set_ids(gip_dev_t *d, int vid, int pid) {
+    if (d->h) return;
+    d->cfg.vid = vid; d->cfg.pid = pid;
+}
+
 int gip_is_open(const gip_dev_t *d) { return d->h != NULL; }
 
 void gip_close(gip_dev_t *d) {

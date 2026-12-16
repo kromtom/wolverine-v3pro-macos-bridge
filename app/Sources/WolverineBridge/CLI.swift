@@ -12,7 +12,8 @@ enum CLI {
       --identity series|ones  Impersonate 045E:0B13 (Xbox Series, default) or 045E:02FD (One S)
       --version 0xNNNN        HID version number of the virtual device (default 0x0513)
       --transport bluetooth|usb|virtual   Reported transport (default bluetooth)
-      --usb-pid 0xNNNN        Wolverine USB product ID (default 0x0a3f; vendor 0x1532)
+      --usb-pid 0xNNNN        Open only this Razer product ID (vendor 0x1532) instead of
+                              the controller list from Settings (default 1532:0a3f first)
       --no-rumble             Ignore rumble requests from the host
       --seconds N             Exit after N seconds
       --verbose               Log every report sent and every rumble request
@@ -48,7 +49,8 @@ enum CLI {
                 case "virtual": o.transport = .virtual
                 case let v: fail("--transport: unknown value \(v)")
                 }
-            case "--usb-pid": o.pid = Int32(truncatingIfNeeded: hex(a) & 0xFFFF)
+            case "--usb-pid":
+                o.devices = [USBDeviceID(vendorID: 0x1532, productID: UInt16(truncatingIfNeeded: hex(a)), name: "")]
             case "--no-rumble": o.rumble = false
             case "--seconds":
                 guard let n = Double(value(a)), n > 0 else { fail("--seconds needs a positive number") }

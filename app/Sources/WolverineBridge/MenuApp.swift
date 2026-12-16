@@ -20,7 +20,7 @@ enum Main {
 }
 
 /// Menu bar app (LSUIElement): bridges on launch, shows status, and offers Release USB, Rumble,
-/// Start at login, and a log window. The status item and its menu are AppKit (StatusMenu); the
+/// Start at login, a settings window (controller list), and a log window. The status item and its menu are AppKit (StatusMenu); the
 /// SwiftUI App remains for its lifecycle and main menu (Edit commands such as Copy in the log window).
 struct BridgeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
@@ -78,6 +78,10 @@ final class BridgeModel {
     private(set) var released = false
     private(set) var rumble = true
 
+    /// Controller list edited in the settings window; changes reach the reader at once and
+    /// apply from its next open attempt.
+    let devices = DeviceListStore()
+
     private let log = LogBuffer()
     private var session: BridgeSession?
     private var stopped = false // set when the session's report pump has ended
@@ -95,6 +99,11 @@ final class BridgeModel {
             alert.informativeText = "Only one bridge can claim the controller. Use the running copy's menu bar icon."
             alert.runModal()
             exit(0)
+        }
+        devices.onChange = { [weak self] list in
+            guard let self else { return }
+            session?.reader.setDevices(list)
+            log.append("controller list: \(list.map(\.id).joined(separator: ", ")) (applies on the next connect)")
         }
         if BridgeSession.hasPostEventAccess || BridgeSession.requestPostEventAccess() {
             startSession()
@@ -115,7 +124,7 @@ final class BridgeModel {
     @discardableResult
     private func startSession() -> Bool {
         let log = log
-        guard let session = BridgeSession(options: BridgeOptions(), log: { log.append($0) }) else {
+        guard let session = BridgeSession(options: BridgeOptions(devices: devices.devices), log: { log.append($0) }) else {
             deviceError = "Virtual device unavailable (signature or entitlement)"
             log.append(BridgeSession.deviceError.replacingOccurrences(of: "\n", with: " "))
             logLines = log.snapshot
@@ -190,7 +199,7 @@ final class BridgeModel {
     var statusText: String {
         if let deviceError { return deviceError }
         if stats.released { return "Released: giptool or another reader can claim the pad" }
-        if !stats.connected { return "Waiting for Wolverine (1532:0a3f)" }
+        if !stats.connected { return "Waiting for a controller" }
         return stats.ready ? "Connected: handshake complete" : "Connected: handshake \(stats.handshake ?? "starting")"
     }
 
@@ -240,10 +249,11 @@ final class StatusMenu: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
     private let status = NSMenuItem.info()
+    private let controller = NSMenuItem.info()
     private let handshake = NSMenuItem.info()
     private let input = NSMenuItem.info()
     private let rumbleStats = NSMenuItem.info()
-    private let loginNote = NSMenuItem.info("Start at Login needs ~/Applications (make install-bridge)")
+    private let loginNote = NSMenuItem.info("Start at Login needs the app in Applications")
     private lazy var release = item("Release USB Device", #selector(toggleRelease))
     private lazy var rumble = item("Rumble", #selector(toggleRumble))
     private lazy var login = item("Start at Login", #selector(toggleLogin))
@@ -252,12 +262,14 @@ final class StatusMenu: NSObject {
     private lazy var relaunch = item("Relaunch WolverineBridge", #selector(relaunchApp))
     private var iconName: String?
     private var logWindow: NSWindow?
+    private var settingsWindow: NSWindow?
 
     init(model: BridgeModel) {
         self.model = model
         super.init()
         menu.autoenablesItems = false
-        for i in [status, access, relaunch, handshake, input, rumbleStats, .separator(), release, rumble, login, loginNote, approve,
+        for i in [status, controller, access, relaunch, handshake, input, rumbleStats, .separator(), release, rumble, login, loginNote, approve,
+                  item("Settings…", #selector(showSettings), key: ","),
                   item("Show Log…", #selector(showLog)), .separator(),
                   item("About WolverineBridge…", #selector(about)),
                   item("Quit WolverineBridge", #selector(quit), key: "q")] {
@@ -281,6 +293,8 @@ final class StatusMenu: NSObject {
             statusItem.button?.image = NSImage(systemSymbolName: model.iconName, accessibilityDescription: "WolverineBridge")
         }
         status.setTitle(model.statusText)
+        controller.setTitle("Controller: \(s.device?.label ?? "-")")
+        if controller.isHidden == (s.device != nil) { controller.isHidden = s.device == nil }
         if access.isHidden == model.needsAccess { access.isHidden = !model.needsAccess }
         if relaunch.isHidden == model.needsAccess { relaunch.isHidden = !model.needsAccess }
         handshake.setTitle("Handshake: \(s.handshake ?? "-"), \(s.handshakeRetries) retries")
@@ -310,6 +324,20 @@ final class StatusMenu: NSObject {
         NSWorkspace.shared.open(URL(string: "https://github.com/kromtom/wolverine-v3pro-macos-bridge")!)
     }
     @objc private func quit() { model.quit() }
+
+    @objc private func showSettings() {
+        if settingsWindow == nil {
+            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(store: model.devices)))
+            w.title = "WolverineBridge Settings"
+            w.styleMask = [.titled, .closable, .resizable]
+            w.setContentSize(NSSize(width: 560, height: 380))
+            w.isReleasedWhenClosed = false
+            w.center()
+            settingsWindow = w
+        }
+        NSApp.activate() // LSUIElement app: bring the window to the front
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
 
     @objc private func showLog() {
         if logWindow == nil {
