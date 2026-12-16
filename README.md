@@ -17,7 +17,7 @@ Tested on an Apple Silicon Mac, macOS 27.2.1, Chrome 158, with the 2.4 GHz recei
 | Rumble from the host | Working |
 | xbox.com/play Remote Play | Working |
 | Guide (Xbox) button | Sent by the bridge, but Chrome does not show it. See [BACKLOG.md](BACKLOG.md) |
-| Wired USB | Not checked |
+| Wired USB | Working |
 | M1–M6 paddles | Not exposed as separate buttons in Xbox mode |
 
 ## Compatible controllers
