@@ -99,6 +99,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$ROOT/app/Resources/Info.plist" "$APP/Contents/Info.plist"
 cp "$ROOT/app/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"   # from scripts/make-icon.swift
+cp -R "$ROOT/app/Resources/PermissionGuide" "$APP/Contents/Resources/"   # screenshots for PermissionGuideView
 plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$APP/Contents/Info.plist"
 cp "$BIN" "$APP/Contents/MacOS/$PRODUCT"
 cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"

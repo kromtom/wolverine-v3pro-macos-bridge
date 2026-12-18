@@ -57,7 +57,7 @@ You need no Apple Developer account, Homebrew, or libusb. The release is signed 
 1. Download `WolverineBridge-<version>.dmg` from [GitHub Releases](https://github.com/kromtom/wolverine-v3pro-macos-bridge/releases).
 2. Open the DMG and drag **WolverineBridge** to **Applications**.
 3. Open **WolverineBridge** from **Applications**. macOS asks once whether to open an app downloaded from the internet. Click **Open**.
-4. When macOS asks, allow WolverineBridge in **System Settings → Privacy & Security → Accessibility**. The bridge needs this permission to create the virtual controller. It starts by itself once access is granted. If it does not, use **Relaunch WolverineBridge** in its menu.
+4. When macOS asks, allow WolverineBridge in **System Settings → Privacy & Security → System & App Protection Override** (named **Accessibility** before macOS 27, **Device Control and Data Access** in 27.0–27.2). The bridge needs this permission to create the virtual controller. macOS 27.3 describes it as "Control your entire Mac and all apps", but the bridge uses it only to create the virtual controller: it does not post keystrokes or mouse events, or control other apps. No narrower permission exists for this (checked 2026-12-18). It starts by itself once access is granted. If it does not, use **Relaunch WolverineBridge** in its menu.
 
 The app's Settings window (controller list) is newer than release 1.0.0. Until the next release, build from source to get it.
 
@@ -101,7 +101,7 @@ The virtual device uses a Microsoft VID/PID and the Xbox Bluetooth firmware 5.x 
 - The wireless handshake sometimes fails or stalls, especially after reconnects. The bridge closes and reopens the device to retry. The root cause is unknown.
 - Closing the USB device makes macOS re-enumerate the controller, which takes about 2 s.
 - Razer Synapse for Mac, if installed, publishes phantom virtual controllers `045E:028E` and `1532:27DB` that send no data. Do not mistake them for the bridge's pad.
-- The Accessibility permission is tied to the app's signing certificate. If you switch between a release and a build of your own, macOS keeps the old grant and silently denies the new copy. Run `tccutil reset All <bundle id>`, then open the app again. See [app/README.md](app/README.md#run).
+- The System & App Protection Override (formerly Accessibility) permission is tied to the app's signing certificate. If you switch between a release and a build of your own, macOS keeps the old grant and silently denies the new copy. Run `tccutil reset All <bundle id>`, then open the app again. See [app/README.md](app/README.md#run).
 
 ## Build from source
 

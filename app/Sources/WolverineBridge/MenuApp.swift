@@ -73,7 +73,7 @@ final class BridgeModel {
     private(set) var stats = GipReader.Stats()
     private(set) var logLines: [String] = []
     private(set) var deviceError: String?
-    private(set) var needsAccess = false // PostEvent (Accessibility) access missing; see BridgeSession
+    private(set) var needsAccess = false // PostEvent access missing (BridgeSession.accessListName); see BridgeSession
     private(set) var loginStatus = SMAppService.mainApp.status
     private(set) var released = false
     private(set) var rumble = true
@@ -109,7 +109,7 @@ final class BridgeModel {
             startSession()
         } else {
             needsAccess = true
-            deviceError = "Allow WolverineBridge in Accessibility settings"
+            deviceError = "Allow WolverineBridge in \(BridgeSession.accessListName) settings"
             log.append(BridgeSession.accessError.replacingOccurrences(of: "\n", with: " "))
         }
         Task { [weak self] in
@@ -167,16 +167,16 @@ final class BridgeModel {
     /// Assigns only changed values: @Observable notifies on every assignment, and each notice
     /// updates the menu and the log window.
     func refresh() {
-        // Start the bridge once the user grants Accessibility access. IOHIDCheckAccess keeps
+        // Start the bridge once the user grants PostEvent access. IOHIDCheckAccess keeps
         // returning the cached denial in this process (verified 2026-11-28), so poll
-        // AXIsProcessTrusted, which reads the same Accessibility entry. If the device still
+        // AXIsProcessTrusted, which reads the same Accessibility (kTCCServiceAccessibility) entry. If the device still
         // cannot be created, relaunch: a new process gets a fresh answer.
         if needsAccess, AXIsProcessTrusted() {
             needsAccess = false
             deviceError = nil
-            log.append("Accessibility access granted")
+            log.append("\(BridgeSession.accessListName) access granted")
             if !startSession() {
-                log.append("relaunching to apply the Accessibility grant")
+                log.append("relaunching to apply the \(BridgeSession.accessListName) grant")
                 relaunch()
             }
         }
@@ -258,11 +258,12 @@ final class StatusMenu: NSObject {
     private lazy var rumble = item("Rumble", #selector(toggleRumble))
     private lazy var login = item("Start at Login", #selector(toggleLogin))
     private lazy var approve = item("Approve in Login Items Settings…", #selector(approveLogin))
-    private lazy var access = item("Open Accessibility Settings…", #selector(openAccessibility))
+    private lazy var access = item("Permission Setup…", #selector(showPermissionGuide))
     private lazy var relaunch = item("Relaunch WolverineBridge", #selector(relaunchApp))
     private var iconName: String?
     private var logWindow: NSWindow?
     private var settingsWindow: NSWindow?
+    private var guideWindow: NSWindow?
 
     init(model: BridgeModel) {
         self.model = model
@@ -277,6 +278,14 @@ final class StatusMenu: NSObject {
         }
         statusItem.menu = menu
         observe()
+        if model.needsAccess {
+            showPermissionGuide()
+            // Raise it again after the system PostEvent prompt, which can appear on top at launch.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, model.needsAccess, guideWindow?.isVisible == true else { return }
+                showPermissionGuide()
+            }
+        }
     }
 
     /// Runs update() now and again after each change of a model property it read.
@@ -297,6 +306,7 @@ final class StatusMenu: NSObject {
         if controller.isHidden == (s.device != nil) { controller.isHidden = s.device == nil }
         if access.isHidden == model.needsAccess { access.isHidden = !model.needsAccess }
         if relaunch.isHidden == model.needsAccess { relaunch.isHidden = !model.needsAccess }
+        if !model.needsAccess, guideWindow?.isVisible == true { guideWindow?.close() }
         handshake.setTitle("Handshake: \(s.handshake ?? "-"), \(s.handshakeRetries) retries")
         input.setTitle("Input: \(s.inputs) pad updates, \(s.reports) reports")
         rumbleStats.setTitle("Rumble: \(s.rumbleSent) sent, \(s.rumbleDropped) dropped, \(s.rumbleFailed) failed")
@@ -319,7 +329,6 @@ final class StatusMenu: NSObject {
     @objc private func toggleLogin() { model.setStartAtLogin(login.state != .on) }
     @objc private func approveLogin() { SMAppService.openSystemSettingsLoginItems() }
     @objc private func relaunchApp() { model.relaunch() }
-    @objc private func openAccessibility() { NSWorkspace.shared.open(BridgeSession.accessibilitySettingsURL) }
     @objc private func about() {
         NSWorkspace.shared.open(URL(string: "https://github.com/kromtom/wolverine-v3pro-macos-bridge")!)
     }
@@ -337,6 +346,34 @@ final class StatusMenu: NSObject {
         }
         NSApp.activate() // LSUIElement app: bring the window to the front
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Explains the PostEvent permission; shown at launch while access is missing and closed
+    /// by update() once it is granted.
+    @objc private func showPermissionGuide() {
+        if guideWindow == nil {
+            let view = PermissionGuideView(
+                openSettings: { NSWorkspace.shared.open(BridgeSession.accessSettingsURL) },
+                relaunch: { [weak self] in self?.model.relaunch() },
+                close: { [weak self] in self?.guideWindow?.close() })
+            let host = NSHostingController(rootView: view)
+            host.sizingOptions = [.minSize] // keep the size set below instead of SwiftUI's ideal size
+            let w = NSWindow(contentViewController: host)
+            w.title = "WolverineBridge Permission"
+            w.styleMask = [.titled, .closable, .resizable]
+            w.isReleasedWhenClosed = false
+            var size = PermissionGuideView.preferredSize
+            if let screen = NSScreen.main { size.height = min(size.height, screen.visibleFrame.height - 60) }
+            size.height = max(320, size.height / 2) // half of the screen-limited height; 320 = minHeight
+            w.setContentSize(size)
+            w.center()
+            guideWindow = w
+        }
+        // LSUIElement app launched in the background (and the system PostEvent prompt may take
+        // focus at launch): cooperative NSApp.activate() does not bring the window forward.
+        NSApp.activate(ignoringOtherApps: true)
+        guideWindow?.makeKeyAndOrderFront(nil)
+        guideWindow?.orderFrontRegardless()
     }
 
     @objc private func showLog() {

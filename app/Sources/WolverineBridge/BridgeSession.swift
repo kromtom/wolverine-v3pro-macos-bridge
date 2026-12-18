@@ -70,14 +70,14 @@ final class BridgeSession: Sendable {
         """
 
     /// Creating a virtual HID device needs the PostEvent privacy permission (System Settings >
-    /// Privacy & Security > Accessibility). Without it, HIDVirtualDevice(properties:) returns nil
+    /// Privacy & Security > accessListName). Without it, HIDVirtualDevice(properties:) returns nil
     /// (IOServiceOpen fails with kIOReturnNotPermitted). The grant is tied to the signing
     /// certificate, so a grant made for a development build does not cover a Developer ID build.
     static var hasPostEventAccess: Bool {
         IOHIDCheckAccess(kIOHIDRequestTypePostEvent) == kIOHIDAccessTypeGranted
     }
 
-    /// Shows the system Accessibility prompt if the user has not decided yet. Returns true only
+    /// Shows the system PostEvent prompt if the user has not decided yet. Returns true only
     /// when access is already granted. The answer arrives later, and IOHIDCheckAccess keeps the
     /// denied answer cached in this process, so the menu app polls AXIsProcessTrusted instead.
     /// No prompt appears if access was denied, or if a stale grant for another certificate exists.
@@ -85,14 +85,34 @@ final class BridgeSession: Sendable {
         IOHIDRequestAccess(kIOHIDRequestTypePostEvent)
     }
 
+    /// The System Settings list that holds the PostEvent grant. macOS 27.0 renamed the
+    /// Accessibility list to Device Control and Data Access; macOS 27.3 renamed it to System & App
+    /// Protection Override and gave the Accessibility name to a new list for assistive apps only.
+    static let accessListName: String = {
+        let info = ProcessInfo.processInfo
+        if info.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)) {
+            return "System & App Protection Override"
+        }
+        if info.isOperatingSystemAtLeast(OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) {
+            return "Device Control and Data Access"
+        }
+        return "Accessibility"
+    }()
+
     static let accessError = """
-        Accessibility access is not granted, so the virtual pad cannot be created.
-        Turn on WolverineBridge in System Settings > Privacy & Security > Accessibility
+        \(accessListName) access is not granted, so the virtual pad cannot be created.
+        Turn on WolverineBridge in System Settings > Privacy & Security > \(accessListName)
         (remove an old WolverineBridge entry first), then start the bridge again.
         """
 
-    static let accessibilitySettingsURL =
-        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    /// On macOS 27.3 the legacy pane ID ignores the anchor; the extension ID opens the
+    /// System & App Protection Override list (verified 2026-12-18).
+    static let accessSettingsURL: URL = {
+        let pane = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+            ? "com.apple.settings.PrivacySecurity.extension" : "com.apple.preference.security"
+        return URL(string: "x-apple.systempreferences:\(pane)?Privacy_Accessibility")!
+    }()
 
     var pumpStats: PumpStats { pump.withLock { $0 } }
 
