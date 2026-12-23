@@ -20,3 +20,12 @@ Next steps to consider:
 1. Split the cause. Write a small GameController app that prints `GCExtendedGamepad.buttonHome` for the virtual pad, with Home Button Actions on and off. Try `preferredSystemGestureState = .disabled` on the button.
 2. If GameController reports it, Chrome drops it. Check Chromium's macOS GameController data fetcher for `buttonHome` handling. A bridge-side workaround would be to map Guide to another button, which breaks the standard layout. Do this only as an opt-in.
 3. If GameController does not report it, macOS drops it. Test the other identity `045E:02FD` and other descriptor layouts (for example, Guide as Consumer page AC Home `0x0223`. Real Xbox BT firmware may report it this way; unverified).
+
+## Menu bar icon disappears after a disconnect or Release USB
+
+Status: open, cause unverified. Reported 2026-12-21: after the pad was switched off and on, powered off by itself, or after Release USB Device, the icon sometimes disappeared and the pad did not reconnect while the app kept running.
+
+- Nothing in the app removes the status item. Both triggers swapped its image, so the image is now fixed and only dimmed. Opening the app again recreates the icon. Neither change is tested on hardware yet.
+- Reconnect gaps fixed separately in `GipReader.swift` (see Session supervision in app/README.md).
+
+If it happens again, run `sample WolverineBridge 3` before quitting the app, and save the os_log lines. The `app reopened: ...` line records whether AppKit still considered the icon visible.

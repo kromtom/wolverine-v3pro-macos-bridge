@@ -59,7 +59,8 @@ struct gip_dev {
     double t_open, t_last_req, t_started;
     int post_done, meta_retries, auth_started;
     gip_state_t st;
-    int n_input, n_other, n_hello;
+    int n_input, n_other, n_hello, n_packets, n_pong;
+    int ping_seq;          /* sequence number of the last gip_ping, -1 when none is waiting for its ACK */
     /* metadata reassembly */
     uint8_t *meta_buf; uint32_t meta_total, meta_received; int meta_done;
     /* generic chunked receive (one message at a time) */
@@ -205,6 +206,8 @@ static int find_endpoints(gip_dev_t *d, libusb_device *dev) {
     return found;
 }
 
+static const uint8_t led_on[] = { 0x00, 0x01, 0x14 };   /* LED on, brightness 0x14 */
+
 static void send_metadata_request(gip_dev_t *d) {
     gip_send_cmd(d, GIP_CMD_METADATA, GIP_OPT_INTERNAL, NULL, 0, "meta_request");
     d->state = ST_META;
@@ -212,10 +215,9 @@ static void send_metadata_request(gip_dev_t *d) {
 
 static void send_start_led_rumble(gip_dev_t *d) {
     const uint8_t start[] = { 0x00 };                 /* Set Device State: Start */
-    const uint8_t led[]   = { 0x00, 0x01, 0x14 };     /* LED on, brightness 0x14 */
     const uint8_t rmb[]   = { 0x00, 0x0F, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xEB };
     if (strstr(d->init, "power"))  gip_send_cmd(d, GIP_CMD_STATE,  GIP_OPT_INTERNAL, start, sizeof start, "state_start");
-    if (strstr(d->init, "led"))    gip_send_cmd(d, GIP_CMD_LED,    GIP_OPT_INTERNAL, led, sizeof led, "led_on");
+    if (strstr(d->init, "led"))    gip_send_cmd(d, GIP_CMD_LED,    GIP_OPT_INTERNAL, led_on, sizeof led_on, "led_on");
     if (strstr(d->init, "rumble")) gip_send_cmd(d, GIP_CMD_RUMBLE, 0x00, rmb, sizeof rmb, "rumble_init");
     d->state = ST_RUNNING; d->t_started = now_s(); d->post_done = 0;
 }
@@ -266,6 +268,7 @@ static void post_start(gip_dev_t *d) {
 static void handle_packet(gip_dev_t *d, uint8_t *buf, int xfer, double now) {
     gip_hdr_t hd;
     if (decode_header(&hd, buf, xfer) < 0) return;
+    d->n_packets++;
     const uint8_t *pl = buf + hd.hdr_len;
     int plen = xfer - hd.hdr_len; if ((uint32_t)plen > hd.len) plen = hd.len;
 
@@ -284,7 +287,12 @@ static void handle_packet(gip_dev_t *d, uint8_t *buf, int xfer, double now) {
         }
         return;
     }
-    if (hd.cmd == GIP_CMD_ACK) { if (d->cfg.trace) trace_hex(d, "RX ack", buf, xfer); gip_handle_tx_ack(d, pl, plen); return; }
+    if (hd.cmd == GIP_CMD_ACK) {
+        if (d->cfg.trace) trace_hex(d, "RX ack", buf, xfer);
+        if (d->ping_seq >= 0 && hd.seq == d->ping_seq && plen >= 2 && pl[1] == GIP_CMD_LED) { d->ping_seq = -1; d->n_pong++; }
+        gip_handle_tx_ack(d, pl, plen);
+        return;
+    }
     if (hd.cmd == GIP_CMD_AUTH) {
         if (d->cfg.trace) trace_hex(d, "RX auth", buf, xfer);
         if (hd.opts & GIP_OPT_ACK) gip_ack(d, &hd, hd.len, 0);
@@ -365,7 +373,7 @@ gip_dev_t *gip_new(const gip_config_t *cfg, const gip_callbacks_t *cb) {
     if (!d->cfg.init) d->cfg.init = "meta,power,led,auth,rumble";
     if (cb) d->cb = *cb;
     d->init = d->cfg.init;
-    d->iface = -1;
+    d->iface = -1; d->ping_seq = -1;
     if (libusb_init(&d->ctx)) { free(d); return NULL; }
     return d;
 }
@@ -397,7 +405,7 @@ int gip_open(gip_dev_t *d) {
     } else logf_(d, "could not claim audio interface #1 (ignored)");
     logf_(d, "opened %04x:%04x, GIP interface #%d, EP IN 0x%02x, EP OUT 0x%02x", d->cfg.vid, d->cfg.pid, iface, d->ep_in, d->ep_out);
     d->h = h; d->iface = iface;
-    d->seq = 1; d->state = ST_WAIT_HELLO; d->tx.active = 0; gip_auth_free(d->auth); d->auth = NULL;
+    d->seq = 1; d->state = ST_WAIT_HELLO; d->ping_seq = -1; d->tx.active = 0; gip_auth_free(d->auth); d->auth = NULL;
     d->meta_done = 0; d->meta_total = d->meta_received = 0; free(d->meta_buf); d->meta_buf = NULL;
     d->t_open = now_s(); d->meta_retries = 0;
     return GIP_OK;
@@ -450,7 +458,14 @@ int gip_rumble(gip_dev_t *d, uint8_t mask, uint8_t lt, uint8_t rt, uint8_t stron
     return gip_send_cmd(d, GIP_CMD_RUMBLE, 0x00, p, sizeof p, "rumble") ? GIP_ERR_TX : GIP_OK;
 }
 
+int gip_ping(gip_dev_t *d) {
+    if (!d->h || d->state != ST_RUNNING || d->auth_started) return GIP_ERR_NOT_READY;
+    d->ping_seq = d->seq;   /* the ACK repeats the sequence number (see gip_ack) */
+    return gip_send_cmd(d, GIP_CMD_LED, GIP_OPT_INTERNAL | GIP_OPT_ACK, led_on, sizeof led_on, "ping") ? GIP_ERR_TX : GIP_OK;
+}
+
 void gip_get_stats(const gip_dev_t *d, gip_stats_t *out) {
-    out->n_input = d->n_input; out->n_other = d->n_other; out->n_hello = d->n_hello; out->metadata_ok = d->meta_done;
+    out->n_input = d->n_input; out->n_other = d->n_other; out->n_hello = d->n_hello;
+    out->n_packets = d->n_packets; out->n_pong = d->n_pong; out->metadata_ok = d->meta_done;
     out->auth = d->auth ? gip_auth_state_name(d->auth) : NULL;
 }
