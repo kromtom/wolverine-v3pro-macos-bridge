@@ -11,7 +11,8 @@ import XboxHID
 ///
 /// Lifecycle (Phase 4): the reader reopens the pad after a loss, restarts a session whose
 /// handshake failed or stalled (backoff 10, 20, 40, 60 s), restarts it when a Hello arrives after
-/// the handshake completed (pad reconnected to the receiver), and can release the USB device on
+/// the handshake completed or stalled (pad reconnected to the receiver) or when a pad that
+/// answered pings goes silent (SilenceWatch), and can release the USB device on
 /// request so giptool or another USB reader can claim it. Each open attempt tries the controller
 /// list (DeviceList) from top to bottom and uses the first ID that opens.
 final class GipReader: @unchecked Sendable {
@@ -37,11 +38,14 @@ final class GipReader: @unchecked Sendable {
     static let reopenMicroseconds: useconds_t = 500_000 // like giptool
     static let keepAlive: Duration = .milliseconds(100)
     /// Time a session may spend before its handshake completes. Each stall restart moves one step
-    /// up; a completed handshake or a lost device resets it. With the receiver plugged in and the
-    /// pad off, the handshake never completes, so the receiver is reopened at these intervals; the
-    /// reopen is also what gives a pad switched on later its handshake (the core ignores a second
-    /// Hello).
+    /// up; a completed handshake, a lost device or a new Hello resets it. With the
+    /// receiver plugged in and the pad off, the handshake never completes, so the receiver is reopened at these intervals; the
+    /// reopen, or a Hello seen before it (see superviseHandshake), is what gives a pad switched on
+    /// later its handshake (the core ignores a second Hello).
     static let handshakeTimeouts: [Duration] = [.seconds(10), .seconds(20), .seconds(40), .seconds(60)]
+
+    /// Hellos this soon after open belong to the session start: a pad repeats Hello until answered.
+    static let helloGrace: Duration = .seconds(2)
 
     private let devices: Mutex<[USBDeviceID]>
     private let onLog: @Sendable (String) -> Void
@@ -59,6 +63,9 @@ final class GipReader: @unchecked Sendable {
     private var openedAt = ContinuousClock.now
     private var stallStep = 0
     private var helloAtComplete: Int32? // n_hello when this session's handshake completed
+    private var helloSeen: Int32 = 0    // n_hello at the last check before the handshake completed
+    private var helloRestarted = false  // a Hello already restarted a handshake since the last stall/success
+    private var silence: SilenceWatch?  // set when this session's handshake completed
     private var current: USBDeviceID?   // last opened entry, for log lines
 
     init(
@@ -156,6 +163,7 @@ final class GipReader: @unchecked Sendable {
                 released = false
                 lastOpenError = 0
                 stallStep = 0
+                helloRestarted = false
                 stats.withLock { $0.released = false }
                 onLog("resumed; claiming the first controller in the list")
             }
@@ -191,6 +199,7 @@ final class GipReader: @unchecked Sendable {
                 lastOpenError = 0
                 openedAt = .now
                 helloAtComplete = nil
+                silence = nil
                 current = opened
                 setConnected(true, device: opened)
             }
@@ -201,6 +210,7 @@ final class GipReader: @unchecked Sendable {
                 setConnected(false)
                 stats.withLock { $0.handshake = nil }
                 stallStep = 0
+                helloRestarted = false
                 usleep(Self.reopenMicroseconds)
                 continue
             }
@@ -217,32 +227,57 @@ final class GipReader: @unchecked Sendable {
         onExit()
     }
 
-    /// Restarts the session when its handshake failed, stalled, or a Hello arrived after it
-    /// completed. Returns false when it closed the device.
+    /// Restarts the session when its handshake failed or stalled, when a new Hello arrived, or when
+    /// the pad stopped answering. Returns false when it closed the device.
     private func superviseHandshake(_ d: OpaquePointer) -> Bool {
         var st = gip_stats_t()
         gip_get_stats(d, &st)
         let auth = st.auth.map { String(cString: $0) }
         stats.withLock { $0.handshake = auth }
+        let newHello = st.n_hello != helloSeen
+        helloSeen = st.n_hello
         if auth == "complete" {
             guard let hello = helloAtComplete else {
                 helloAtComplete = st.n_hello
+                silence = SilenceWatch(now: .now, packets: st.n_packets, pongs: st.n_pong)
                 stallStep = 0
+                helloRestarted = false
                 onLog(String(format: "handshake complete after %.1f s", seconds(ContinuousClock.now - openedAt)))
                 return true
             }
             if st.n_hello > hello {
                 return restart(d, "Hello after the handshake (pad reconnected?)")
             }
-            return true
+            return checkSilence(d, st)
         }
         if auth == "failed" { return restart(d, "handshake failed") }
+        if newHello {
+            stallStep = 0 // a pad is there: do not wait out a long timeout
+            // Once per stall, so a pad that keeps sending Hello cannot restart every attempt.
+            if !helloRestarted, ContinuousClock.now - openedAt >= Self.helloGrace {
+                helloRestarted = true
+                return restart(d, "Hello during the handshake (pad switched on?)")
+            }
+        }
         let timeout = Self.handshakeTimeouts[stallStep]
         if ContinuousClock.now - openedAt >= timeout {
             stallStep = min(stallStep + 1, Self.handshakeTimeouts.count - 1)
+            helloRestarted = false
             let next = Self.handshakeTimeouts[stallStep]
             return restart(d, String(format: "handshake not complete after %.0f s (next timeout %.0f s)",
                                      seconds(timeout), seconds(next)))
+        }
+        return true
+    }
+
+    /// Pings a quiet pad and restarts the session when one that used to answer no longer does.
+    private func checkSilence(_ d: OpaquePointer, _ st: gip_stats_t) -> Bool {
+        switch silence?.update(now: .now, packets: st.n_packets, pongs: st.n_pong) ?? .idle {
+        case .idle: break
+        case .ping: _ = gip_ping(d) // a failed send counts as an unanswered ping
+        case .answers: onLog("pad answers pings; watching for a silent disconnect")
+        case .unsupported: onLog("pad does not answer pings; a silent disconnect cannot be detected")
+        case .lost: return restart(d, "pad stopped answering (switched off?)")
         }
         return true
     }

@@ -37,6 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         menu = StatusMenu(model: BridgeModel())
     }
+
+    /// Opening the app again while it runs puts a lost menu bar icon back.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        menu?.recreateStatusItem()
+        return false
+    }
 }
 
 /// Last log lines for the log window, plus os_log (Console.app, subsystem = the app's bundle ID).
@@ -190,11 +196,10 @@ final class BridgeModel {
         if status != loginStatus { loginStatus = status }
     }
 
-    var iconName: String {
-        if deviceError != nil { return "exclamationmark.triangle" }
-        if stats.released { return "pause.circle" }
-        return stats.ready ? "gamecontroller.fill" : "gamecontroller"
-    }
+    /// The menu bar icon is dimmed while this is false.
+    var bridging: Bool { deviceError == nil && !stats.released && stats.ready }
+
+    func note(_ message: String) { log.append(message) }
 
     var statusText: String {
         if let deviceError { return deviceError }
@@ -246,7 +251,7 @@ final class BridgeModel {
 @MainActor
 final class StatusMenu: NSObject {
     private let model: BridgeModel
-    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private var statusItem = StatusMenu.makeStatusItem()
     private let menu = NSMenu()
     private let status = NSMenuItem.info()
     private let controller = NSMenuItem.info()
@@ -260,7 +265,6 @@ final class StatusMenu: NSObject {
     private lazy var approve = item("Approve in Login Items Settings…", #selector(approveLogin))
     private lazy var access = item("Permission Setup…", #selector(showPermissionGuide))
     private lazy var relaunch = item("Relaunch WolverineBridge", #selector(relaunchApp))
-    private var iconName: String?
     private var logWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var guideWindow: NSWindow?
@@ -288,6 +292,33 @@ final class StatusMenu: NSObject {
         }
     }
 
+    /// The image never changes; update() only dims it and sets the tooltip. The icon was reported to
+    /// vanish on disconnect and release, when earlier versions swapped the image (link unverified).
+    private static func makeStatusItem() -> NSStatusItem {
+        let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        i.button?.image = NSImage(systemSymbolName: "gamecontroller.fill", accessibilityDescription: "WolverineBridge")
+        return i
+    }
+
+    /// Replaces the status item with a new one that has the same menu.
+    func recreateStatusItem() {
+        let old = statusItem
+        model.note("app reopened: recreating the menu bar icon (visible \(old.isVisible), window \(old.button?.window != nil))")
+        old.menu = nil
+        NSStatusBar.system.removeStatusItem(old)
+        statusItem = Self.makeStatusItem()
+        statusItem.menu = menu
+        updateIcon()
+    }
+
+    private func updateIcon() {
+        guard let button = statusItem.button else { return }
+        let dimmed = !model.bridging
+        if button.appearsDisabled != dimmed { button.appearsDisabled = dimmed }
+        let tip = "WolverineBridge: \(model.statusText)"
+        if button.toolTip != tip { button.toolTip = tip }
+    }
+
     /// Runs update() now and again after each change of a model property it read.
     private func observe() {
         withObservationTracking { update() } onChange: { [weak self] in
@@ -297,10 +328,7 @@ final class StatusMenu: NSObject {
 
     private func update() {
         let s = model.stats
-        if model.iconName != iconName {
-            iconName = model.iconName
-            statusItem.button?.image = NSImage(systemSymbolName: model.iconName, accessibilityDescription: "WolverineBridge")
-        }
+        updateIcon()
         status.setTitle(model.statusText)
         controller.setTitle("Controller: \(s.device?.label ?? "-")")
         if controller.isHidden == (s.device != nil) { controller.isHidden = s.device == nil }

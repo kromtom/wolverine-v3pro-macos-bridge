@@ -85,6 +85,8 @@ typedef struct {
     int n_hello;           /* Hello (0x02) packets received, total across reconnects. The core acts only on
                             * the first one per session; a later one can mean the pad reconnected to the
                             * receiver and needs a new session (gip_close + gip_open). */
+    int n_packets;         /* packets received, any command, total across reconnects */
+    int n_pong;            /* ACKs received for gip_ping, total across reconnects */
     int metadata_ok;       /* metadata received in the current/last session */
     const char *auth;      /* gip_auth_state_name of the current/last handshake, NULL if not attempted */
 } gip_stats_t;
@@ -107,4 +109,8 @@ void gip_get_state(const gip_dev_t *d, gip_state_t *out);
  * Call on the gip_poll thread. Returns GIP_OK, GIP_ERR_NOT_READY, or GIP_ERR_TX. */
 int gip_rumble(gip_dev_t *d, uint8_t mask, uint8_t lt, uint8_t rt, uint8_t strong, uint8_t weak,
                uint8_t duration, uint8_t delay, uint8_t repeat);
+/* Asks the pad for a sign of life: repeats the LED command of the init sequence with the
+ * "acknowledge me" flag. An answer raises gip_stats_t.n_pong. Whether every pad answers is unverified.
+ * Call on the gip_poll thread. Returns GIP_OK, GIP_ERR_NOT_READY, or GIP_ERR_TX. */
+int gip_ping(gip_dev_t *d);
 void gip_get_stats(const gip_dev_t *d, gip_stats_t *out);

@@ -2,6 +2,7 @@
  * gip_rumble unit test over tests/fake_libusb.c, no hardware. GPL-2.0-or-later.
  * Checks NOT_READY before open and during the handshake, then the exact 0x09 packet once running.
  * Also checks that gip_stats_t.n_hello counts a second Hello (tests/unit/hello.txt).
+ * Also checks gip_ping: the packet, and that only its own ACK counts (tests/unit/ping.txt).
  * Usage: tests/test_rumble <scratch dir>   (make test-core builds and runs it)
  */
 #include "gipcore.h"
@@ -68,6 +69,22 @@ int main(int argc, char **argv) {
     gip_get_stats(d, &st);
     CHECK(st.n_hello == 2 && st.n_input == 1, "after second Hello: n_hello %d, n_input %d", st.n_hello, st.n_input);
     CHECK(gip_rumble(d, 0x0F, 0, 0, 0, 0, 0, 0, 0) == GIP_OK, "second Hello must not reset the running session");
+    gip_free(d);
+
+    /* gip_ping: LED command with the ACK flag; n_pong counts only the matching ACK. */
+    setenv("FAKE_USB_SCRIPT", "tests/unit/ping.txt", 1);
+    d = open_dev("none", log);
+    CHECK(gip_ping(d) == GIP_ERR_NOT_READY, "ping before Hello must be NOT_READY");
+    CHECK(gip_poll(d, 10) == GIP_OK, "poll Hello");
+    CHECK(gip_ping(d) == GIP_OK, "ping when running");
+    last_tx(log, tx, sizeof tx);
+    CHECK(!strcmp(tx, "tx 0a 30 01 03 00 01 14"), "ping packet: got \"%s\"", tx);
+    CHECK(gip_poll(d, 10) == GIP_OK && gip_poll(d, 10) == GIP_OK, "poll unrelated ACKs");
+    gip_get_stats(d, &st);
+    CHECK(st.n_pong == 0 && st.n_packets == 3, "unrelated ACKs: n_pong %d, n_packets %d", st.n_pong, st.n_packets);
+    CHECK(gip_poll(d, 10) == GIP_OK && gip_poll(d, 10) == GIP_OK, "poll ping ACK twice");
+    gip_get_stats(d, &st);
+    CHECK(st.n_pong == 1 && st.n_packets == 5, "ping ACK: n_pong %d, n_packets %d", st.n_pong, st.n_packets);
     gip_free(d);
 
     printf("%s test_rumble (%d failed checks)\n", fails ? "FAIL" : "PASS", fails);
