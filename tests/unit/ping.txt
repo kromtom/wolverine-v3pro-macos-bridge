@@ -1,0 +1,6 @@
+# Hello, then ACKs: other command, other sequence number, the ping (LED 0x0a, seq 1), a duplicate.
+rx 02 20 01 1c 00 2a 39 fa 63 7e 00 00 32 15 3f 0a 05 00 13 00 a6 18 00 00 00 00 00 00 00 00 00 00
+rx 01 20 01 09 00 09 20 03 00 00 00 00 00
+rx 01 20 07 09 00 0a 20 03 00 00 00 00 00
+rx 01 20 01 09 00 0a 20 03 00 00 00 00 00
+rx 01 20 01 09 00 0a 20 03 00 00 00 00 00

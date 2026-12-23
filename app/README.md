@@ -45,6 +45,7 @@ An empty mapping means Chrome does not map this VID/PID. Try `--identity ones` (
 Without `--cli`, `WolverineBridge` is a menu bar app (`LSUIElement`, AppKit `NSStatusItem` menu whose items update in place, so an open menu stays live). It starts bridging at launch with the default options (`045E:0B13`, rumble on).
 
 - **Permission Setup…** and **Relaunch WolverineBridge**: shown only while the PostEvent permission is missing (status `Allow WolverineBridge in System & App Protection Override settings`, or `… in Accessibility settings` before macOS 27). Relaunch is the manual fallback if the bridge does not start by itself after the grant.
+- Icon: a controller, dimmed until the handshake completes and while the device is released. The tooltip shows the status. If the icon disappears while the app runs, open the app again: it puts the icon back.
 - Status: waiting for a controller, connected with the handshake state, or released. While connected, **Controller:** shows the list entry that opened. Handshake state and retry count, pad updates and reports, rumble sent/dropped/failed.
 - **Release USB Device**: closes the USB device so `giptool` or another reader can claim it. The virtual pad stays and sends neutral reports, so Chrome keeps its gamepad. Untick to claim the pad again. Every launch starts claimed.
 - **Rumble**: forwards host rumble when on (runtime `--no-rumble`).
@@ -85,8 +86,10 @@ Session supervision (`GipReader.swift`, reader thread):
 
 - Device lost: reopen every 0.5 s, then send a neutral report, so no control stays held.
 - Handshake `failed` (for example `auth: handshake failed: 0x05`): close and reopen at once.
-- Handshake not complete within the timeout after open: close and reopen. The timeout starts at 10 s and grows to 20, 40, then 60 s while no handshake completes. A completed handshake, a lost device, or Resume resets it to 10 s. With the receiver plugged in and the pad off, the receiver is therefore reopened at those intervals. The reopen is also what gives a pad switched on later its handshake, because the core acts only on the first Hello of a session.
+- Handshake not complete within the timeout after open: close and reopen. The timeout starts at 10 s and grows to 20, 40, then 60 s while no handshake completes. A completed handshake, a lost device, a new Hello, or Resume resets it to 10 s. With the receiver plugged in and the pad off, the receiver is therefore reopened at those intervals. The reopen gives a pad switched on later its handshake, because the core acts only on the first Hello of a session.
+- Hello more than 2 s after open while the handshake is not complete: close and reopen without waiting for the timeout, once per stall.
 - Hello after the handshake completed (`gip_stats_t.n_hello` grew): close and reopen. This is meant for a pad that power-cycles while the receiver stays plugged in. Unverified: it is not known whether the receiver forwards that Hello.
+- Silent pad after the handshake completed (`SilenceWatch.swift`): the reader sends a ping (`gip_ping()`, the LED command with the acknowledge flag) 1 s after the handshake and then after every 5 s without a packet. If the pad answered at least once in this session and then misses 3 pings (about 20 s), close and reopen. If it never answers, the check stays off for the session and the log says so. Unverified on hardware: whether the pad answers, whether the receiver answers for a pad that is off, and whether pings delay the pad's automatic power-off.
 - Each close makes macOS re-enumerate the pad (~2 s); the reader logs `waiting for 1532:0a3f, ...` (every listed ID) until it is back.
 
 ## Report format
@@ -107,4 +110,4 @@ Session supervision (`GipReader.swift`, reader thread):
 | Guide | The virtual pad sends HID button 13 (IOHIDManager, 3/3 taps); Chrome shows no change, also with Home Button Actions off. Cause unverified; see [BACKLOG.md](../BACKLOG.md) |
 | Wired mode | Not checked |
 
-Not verified with hardware: handshake retry, Hello restart, Release/Resume with `giptool`, Start at Login.
+Not verified with hardware: handshake retry, Hello restart, silent-pad check, icon recreation on reopen, Release/Resume with `giptool`, Start at Login.

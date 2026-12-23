@@ -39,3 +39,13 @@ Possible next step: move only the virtual device into a DriverKit extension and 
 - The user approves a driver extension under General → Login Items & Extensions instead of System & App Protection Override. Karabiner's virtual HID driver works this way.
 - Costs: Apple approval for distribution entitlements (`com.apple.developer.driverkit`, `com.apple.developer.driverkit.family.hid.device`, and `com.apple.developer.driverkit.userclient-access` for the app), system extension activation from the app, and a user client for input reports and rumble output reports.
 - Unverified: whether Chrome gives a dext device `mapping: "standard"`. It should, if the dext sets the same VID/PID, version and transport.
+
+## Menu bar icon disappears after a disconnect or Release USB
+
+Status: open, cause unverified. Reported 2026-12-21: after the pad was switched off and on, powered off by itself, or after Release USB Device, the icon sometimes disappeared and the pad did not reconnect while the app kept running.
+
+- Nothing in the app removes the status item. Both triggers swapped its image, so the image is now fixed and only dimmed. Opening the app again recreates the icon. Neither change is tested on hardware yet.
+- Reconnect gaps fixed separately in `GipReader.swift` (see Session supervision in app/README.md).
+
+If it happens again, run `sample WolverineBridge 3` before quitting the app, and save the os_log lines. The `app reopened: ...` line records whether AppKit still considered the icon visible.
+>>>>>>> dev
